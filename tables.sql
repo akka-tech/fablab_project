@@ -19,6 +19,7 @@ CREATE TABLE groupes (
  nom_groupe VARCHAR2(80) NOT NULL, date_atelier DATE NOT NULL,
  capacite NUMBER(6) NOT NULL CHECK (capacite > 0),
  statut VARCHAR2(10) DEFAULT 'OUVERT' NOT NULL CHECK(statut IN ('OUVERT','FERME')),
+ CONSTRAINT ck_nom_groupe CHECK (nom_groupe IN ('Groupe A','Groupe B','Groupe C')),
  CONSTRAINT uq_groupe UNIQUE(id_atelier,nom_groupe)
 );
 
@@ -39,3 +40,19 @@ CREATE TABLE historique_inscriptions (
  date_operation TIMESTAMP(6) DEFAULT SYSTIMESTAMP NOT NULL,
  operation VARCHAR2(20) NOT NULL
 );
+CREATE OR REPLACE TRIGGER trg_atelier_groupes
+AFTER INSERT ON ateliers
+FOR EACH ROW
+DECLARE
+  v_date DATE := TRUNC(:NEW.date_creation, 'IW') + 5;
+BEGIN
+  IF v_date <= TRUNC(:NEW.date_creation) THEN
+    v_date := v_date + 7;
+  END IF;
+
+  FOR groupe IN 1..3 LOOP
+    INSERT INTO groupes (id_atelier, nom_groupe, date_atelier, capacite, statut)
+    VALUES (:NEW.id_atelier, 'Groupe ' || CHR(64 + groupe), v_date, 12, 'OUVERT');
+  END LOOP;
+END;
+/

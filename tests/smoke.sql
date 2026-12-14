@@ -1,0 +1,53 @@
+declare
+  g number; a number; s varchar2(20); n number; first_id number; next_id number;
+  type ids is table of number index by pls_integer;
+  e ids;
+  procedure check_ok(b boolean,msg varchar2) is
+  begin
+    if b is null or not b then raise_application_error(-20991,msg); end if;
+  end;
+begin
+  savepoint fablab_test;
+  insert into ateliers(titre,date_creation) values('Test temporaire',date '2026-12-19')
+    returning id_atelier into a;
+  select count(*) into n from groupes where id_atelier=a and date_atelier=date '2026-12-26'
+    and capacite=12 and statut='OUVERT' and nom_groupe in ('Groupe A','Groupe B','Groupe C');
+  check_ok(n=3,'Creation automatique des trois groupes du samedi');
+  update groupes set capacite=1 where id_atelier=a and nom_groupe='Groupe A'
+    returning id_groupe into g;
+  for k in 1..4 loop
+    insert into etudiants(nom,prenom,email,filiere) values('Test','Test',rawtohex(sys_guid())||'@example.invalid','Test') returning id_etudiant into n;
+    e(k):=n;
+    if k<=3 then
+      inscrire_etudiant(n,g,s);
+      check_ok(s=case when k=1 then 'CONFIRMEE' else 'EN_ATTENTE' end,'statut');
+    end if;
+  end loop;
+  select id_inscription into first_id from inscriptions where id_etudiant=e(1) and id_groupe=g;
+  select id_inscription into next_id from inscriptions where id_etudiant=e(2) and id_groupe=g;
+  check_ok(position_attente(next_id)=1 and places_disponibles(g)=0,'file');
+  begin inscrire_etudiant(e(1),g,s); raise_application_error(-20992,'doublon');
+  exception when others then if sqlcode<>-20003 then raise; end if; end;
+  begin annuler_inscription(first_id,e(2)); raise_application_error(-20993,'proprietaire');
+  exception when others then if sqlcode<>-20006 then raise; end if; end;
+  savepoint avant_retrait;
+  annuler_inscription(first_id,e(1));
+  select count(*) into n from historique_inscriptions where id_inscription=next_id and operation='PROMOTION';
+  check_ok(n=1 and position_attente(next_id) is null and places_disponibles(g)=0,'promotion');
+  select count(*) into n from v_attente where id_groupe=g and position=1;
+  check_ok(n=1,'rang');
+  rollback to avant_retrait;
+  check_ok(position_attente(next_id)=1,'rollback');
+  annuler_inscription(next_id,e(2));
+  select count(*) into n from inscriptions where id_groupe=g and statut='CONFIRMEE';
+  check_ok(n=1,'retrait attente');
+  update groupes set statut='FERME' where id_groupe=g;
+  begin inscrire_etudiant(e(4),g,s); raise_application_error(-20994,'fermeture');
+  exception when others then if sqlcode<>-20002 then raise; end if; end;
+  rollback to fablab_test;
+  select count(*) into n from groupes where id_atelier=a;
+  check_ok(n=0,'Les groupes sont annules avec leur atelier');
+  dbms_output.put_line('FABLAB OK - tests annules');
+exception when others then rollback to fablab_test; raise;
+end;
+/
