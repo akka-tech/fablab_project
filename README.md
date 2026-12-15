@@ -1,31 +1,40 @@
 # FABLAB · Les samedis du FABLAB
 
-Application Oracle APEX 217655. Les pages de connexion et de contrôle des accès restent celles de l’application d’origine.
+React et Vite pour l’interface, Express pour l’API, Oracle pour les données. Le serveur appelle le package PL/SQL existant pour les inscriptions et les désistements. Le déclencheur de création d’un atelier provisionne ses groupes A, B et C avec 12 places chacun.
 
-## Installation dans un schéma vide
+## Démarrer en local
 
-Exécuter tables.sql une fois seulement, puis vues.sql, procedures_inscriptions.sql, fonctions.sql, trigger_journalisation.sql et apex/fablab_ui.sql dans cet ordre. Le dernier fichier nécessite APEX. Sous SQL Workshop, enlever les directives WHENEVER réservées au client SQL. Sur le schéma existant, conserver les données et contrôler les dépendances avant toute mise à jour.
+Sur Windows, utiliser Node.js 22.12+ et Oracle XE avec SQL*Plus, XEPDB1 et le listener Oracle actifs. Le script d’installation utilise l’authentification locale SYSDBA pour créer le schéma FABLAB_WEB, charger les objets SQL et peupler les données fictives. Il écrit les paramètres dans le fichier ignoré .env.
 
-## Création des groupes
+```sh
+npm ci
+npm run db:local
+npm run build
+npm start
+```
 
-Sur une nouvelle installation, le déclencheur TRG_ATELIER_GROUPES crée Groupe A, Groupe B et Groupe C dans la même transaction que l’atelier. Par défaut, les inscriptions sont ouvertes, chaque groupe a 12 places et la date est le premier samedi suivant la création. Le responsable peut ajuster les dates, les capacités et l’ouverture dans **Administration → Groupes et clôture des inscriptions**.
+Ouvrir http://127.0.0.1:3000. Pour modifier l’interface, arrêter le serveur et lancer `npm run dev`, puis ouvrir l’adresse indiquée par Vite. Sur une installation déjà configurée, reprendre à la commande de démarrage sans réexécuter db:local.
 
-Le déclencheur s’applique aux nouveaux ateliers. Les ateliers déjà présents dans un schéma plus ancien conservent leurs données.
+| Rôle de démonstration | Identifiant |
+|---|---|
+| Responsable | responsable@fablab.test |
+| Étudiante avec une inscription confirmée | fab217655.3@example.invalid |
+| Étudiante pour tester une nouvelle inscription | fab217655.11@example.invalid |
+| Étudiant pour tester la liste d’attente | fab217655.12@example.invalid |
 
-## Configuration des pages
+Le mot de passe partagé de ces comptes fictifs est `FablabDemo!2026`. Ils sont réservés à l’installation locale. Le serveur écoute sur l’interface locale et conserve les sessions en mémoire, lesquelles sont perdues au redémarrage.
 
-- Accueil (page 1) affiche les inscriptions de l’étudiant connecté. Le processus FABLAB_RESPONSABLE_REDIRECT envoie les administrateurs vers la page 10000. FABLAB_ACTIONS gère les désistements personnels.
-- Administration (page 10000) affiche les statistiques, les inscriptions, les ateliers, les groupes et les fiches étudiants. La page exige le rôle Administrator. La section **Inscriptions, liste d’attente et désistements** affiche le nom de l’étudiant, son atelier et son groupe, son statut et son rang le cas échéant. Le processus FABLAB_RESPONSABLE_ACTIONS appelle le gestionnaire des formulaires côté serveur.
-- Ateliers, carte complète vers 3 avec P3_ID_ATELIER alimenté par la colonne ID_ATELIER une seule fois.
-- Groupes, cartes sur V_CARTES_GROUPES avec la clause existante `ID_ATELIER = :P3_ID_ATELIER`. La colonne CAPACITE présente les places libres et le total. Conserver le lien vers P4_ID_GROUPE.
-- Inscription, REG_INSCRIPTION en contenu dynamique, source `return fablab_ui.choix(:P4_ID_GROUPE);`. BTN_INSCRIRE déclenche PROCESS_INSCRIPTION. Le nom de connexion APEX doit correspondre à une seule adresse ETUDIANTS.EMAIL, sans distinction de casse. Le responsable peut choisir un étudiant. Le rôle Reader et la fiche étudiant sont deux éléments distincts. Vérifier l’identité avant de changer le courriel associé.
+## Fonctionnement
 
-## Tests
+- Étudiant. Consulter les ateliers, voir les disponibilités, s’inscrire, consulter ses statuts et son rang, se désister.
+- Responsable. Consulter le taux de remplissage et les ateliers les plus demandés, rechercher les demandes et les filtrer par atelier, groupe et statut, gérer les ateliers et étudiants et modifier les groupes, y compris l’ouverture des inscriptions.
+- Oracle. Le package PKG_FABLAB_INSCRIPTIONS conserve le contrôle des doublons, le verrou du groupe et la promotion dans l’ordre d’arrivée. Express valide les rôles et valide la transaction en cas de succès. Le déclencheur de journalisation conserve les transitions dans HISTORIQUE_INSCRIPTIONS.
+- Authentification. Le script server/auth.sql crée la table COMPTES. L’API récupère l’identité à partir de la session. Les mots de passe sont hachés avec scrypt et un sel par compte.
 
-Le bloc tests/smoke.sql génère ses propres données, vérifie la file, le retrait, la promotion et la journalisation puis revient au point de sauvegarde. Les séquences d’identité peuvent avancer. Le fichier historique tests/tests_fonctionnels.sql suppose un jeu de données différent, notamment le groupe 1011.
+## Vérification
 
-Le test tests/concurrency_xe.py cible uniquement une instance Oracle XE locale de développement. Il requiert SQL*Plus et une connexion locale SYSDBA, crée un schéma sans identifiant de connexion dans XEPDB1 puis le supprime. Il exécute les sources du dépôt dans ce schéma. Examiner les scripts avant toute exécution avec ces privilèges.
+Le test `python tests/demo_xe.py` utilise SQL*Plus et un schéma Oracle XE temporaire. Il vérifie les groupes automatiques et la concurrence sur la dernière place. Le test SQL `tests/smoke.sql` utilise une transaction annulée. Les scripts APEX historiques restent dans le dépôt.
 
-Résultat du 14 décembre 2026 sur Oracle XE, sessions 986 et 1109. Une place disponible. A obtient CONFIRMEE, B attend 4,99 secondes puis obtient EN_ATTENTE après le COMMIT de A. Le désistement entraîne la promotion et son écriture dans l’historique. Le schéma temporaire a été supprimé. Ce test ne modifie aucune donnée du workspace hébergé.
+## Installation manuelle dans un schéma Oracle vide
 
-Le jeu de démonstration facultatif tests/demo_vide.sql est réservé à un schéma vide. Il installe trois ateliers de trois groupes, quatre étudiants fictifs et une file de deux personnes. Il ne crée aucun compte APEX.
+Exécuter tables.sql, vues.sql, procedures_inscriptions.sql, fonctions.sql, trigger_journalisation.sql et server/auth.sql dans cet ordre. Le jeu fictif facultatif se trouve dans tests/FABLAB_demo_217655.sql. Le script scripts/setup-local.js montre comment générer les comptes et leurs hachages pour les démonstrations. Renseigner .env à partir de .env.example.
