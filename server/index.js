@@ -207,6 +207,7 @@ const oracleErrors = {
   20004: [404, 'Étudiant introuvable.'],
   20005: [409, 'Cette inscription est déjà annulée.'],
   20006: [404, 'Inscription introuvable.'],
+  20007: [409, 'Vous avez déjà une inscription active pour cet atelier. Désistez-vous dans Mes inscriptions pour choisir un autre groupe.'],
 };
 app.use((error, _req, res, _next) => {
   const known = oracleErrors[error.errorNum];

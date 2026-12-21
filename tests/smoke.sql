@@ -1,5 +1,5 @@
 declare
-  g number; a number; s varchar2(20); n number; first_id number; next_id number;
+  g number; other_group number; a number; s varchar2(20); n number; first_id number; next_id number;
   type ids is table of number index by pls_integer;
   e ids;
   procedure check_ok(b boolean,msg varchar2) is
@@ -28,6 +28,13 @@ begin
   check_ok(position_attente(next_id)=1 and places_disponibles(g)=0,'file');
   begin inscrire_etudiant(e(1),g,s); raise_application_error(-20992,'doublon');
   exception when others then if sqlcode<>-20003 then raise; end if; end;
+  select id_groupe into other_group from groupes where id_atelier=a and nom_groupe='Groupe B';
+  for k in 1..2 loop
+    begin
+      inscrire_etudiant(e(k),other_group,s);
+      raise_application_error(-20995,'Inscription active acceptee dans deux groupes');
+    exception when others then if sqlcode<>-20007 then raise; end if; end;
+  end loop;
   begin annuler_inscription(first_id,e(2)); raise_application_error(-20993,'proprietaire');
   exception when others then if sqlcode<>-20006 then raise; end if; end;
   savepoint avant_retrait;
@@ -39,6 +46,8 @@ begin
   rollback to avant_retrait;
   check_ok(position_attente(next_id)=1,'rollback');
   annuler_inscription(next_id,e(2));
+  inscrire_etudiant(e(2),other_group,s);
+  check_ok(s='CONFIRMEE','Changement de groupe apres desistement');
   select count(*) into n from inscriptions where id_groupe=g and statut='CONFIRMEE';
   check_ok(n=1,'retrait attente');
   update groupes set statut='FERME' where id_groupe=g;

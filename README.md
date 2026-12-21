@@ -27,6 +27,7 @@ Le mot de passe partagé de ces comptes fictifs est `FablabDemo!2026`. Ils sont 
 ## Fonctionnement
 
 - Étudiant. Consulter les ateliers, voir les disponibilités, s’inscrire, consulter ses statuts et son rang, se désister.
+- Une seule inscription active (confirmée ou en attente) est autorisée par atelier. Après un désistement, l’étudiant peut choisir un autre groupe du même atelier. L’historique de chaque demande est conservé.
 - Responsable. Consulter le taux de remplissage et les ateliers les plus demandés, rechercher les demandes et les filtrer par atelier, groupe et statut, gérer les ateliers et étudiants et modifier les groupes, y compris l’ouverture des inscriptions.
 - Oracle. Le package PKG_FABLAB_INSCRIPTIONS conserve le contrôle des doublons, le verrou du groupe et la promotion dans l’ordre d’arrivée. Express valide les rôles et valide la transaction en cas de succès. Le déclencheur de journalisation conserve les transitions dans HISTORIQUE_INSCRIPTIONS.
 - Authentification. Le script server/auth.sql crée la table COMPTES. L’API récupère l’identité à partir de la session. Les mots de passe sont hachés avec scrypt et un sel par compte.
@@ -34,6 +35,10 @@ Le mot de passe partagé de ces comptes fictifs est `FablabDemo!2026`. Ils sont 
 ## Vérification
 
 Le test `python tests/demo_xe.py` utilise SQL*Plus et un schéma Oracle XE temporaire. Il vérifie les groupes automatiques et la concurrence sur la dernière place. Le test SQL `tests/smoke.sql` utilise une transaction annulée. Les scripts APEX historiques restent dans le dépôt.
+
+## Mise à jour d’une installation existante
+
+Depuis le dossier du projet, ouvrir SQL*Plus avec `sqlplus FABLAB_WEB@localhost:1521/XEPDB1` et saisir le mot de passe `DB_PASSWORD` de votre fichier `.env` lorsqu’il est demandé. Exécuter `@procedures_inscriptions.sql`, puis quitter SQL*Plus. Relancer `npm run build` et redémarrer le serveur Express. Les inscriptions actives déjà présentes sont conservées.
 
 ## Installation manuelle dans un schéma Oracle vide
 

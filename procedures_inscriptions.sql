@@ -55,18 +55,26 @@ PROCEDURE promouvoir(p_groupe IN NUMBER,p_nb IN NUMBER) IS
     v_stat inscriptions.statut%TYPE;
     e_ferme EXCEPTION; 
     e_double EXCEPTION;
+    e_atelier_deja_actif EXCEPTION;
  BEGIN
     SAVEPOINT sp_inscrire;
+    -- Deux demandes du même étudiant doivent se suivre, même pour deux groupes distincts.
+    SELECT id_etudiant INTO v_e FROM etudiants WHERE id_etudiant=p_etudiant FOR UPDATE;
     verrouiller(p_groupe,v_g);
 
     IF v_g.statut='FERME' THEN 
         RAISE e_ferme; 
     END IF;
 
-    SELECT id_etudiant INTO v_e FROM etudiants WHERE id_etudiant=p_etudiant;
     SELECT COUNT(*) INTO v_n FROM inscriptions WHERE id_etudiant=p_etudiant AND id_groupe=p_groupe;
 
     IF v_n>0 THEN RAISE e_double; END IF;
+    SELECT COUNT(*) INTO v_n
+      FROM inscriptions i JOIN groupes g ON g.id_groupe=i.id_groupe
+     WHERE i.id_etudiant=p_etudiant AND g.id_atelier=v_g.id_atelier
+       AND i.statut IN ('CONFIRMEE','ATTENTE');
+    IF v_n>0 THEN RAISE e_atelier_deja_actif; END IF;
+
     SELECT COUNT(*) INTO v_n FROM inscriptions WHERE id_groupe=p_groupe AND statut='CONFIRMEE';
     IF v_n<v_g.capacite THEN v_stat:='CONFIRMEE'; ELSE v_stat:='ATTENTE'; END IF;
     INSERT INTO inscriptions(id_etudiant,id_groupe,statut) VALUES(p_etudiant,p_groupe,v_stat);
@@ -75,6 +83,7 @@ PROCEDURE promouvoir(p_groupe IN NUMBER,p_nb IN NUMBER) IS
     EXCEPTION
         WHEN e_ferme THEN ROLLBACK TO sp_inscrire; RAISE_APPLICATION_ERROR(-20002,'Groupe fermé');
         WHEN e_double OR DUP_VAL_ON_INDEX THEN ROLLBACK TO sp_inscrire; RAISE_APPLICATION_ERROR(-20003,'Inscription déjà existante');
+        WHEN e_atelier_deja_actif THEN ROLLBACK TO sp_inscrire; RAISE_APPLICATION_ERROR(-20007,'Inscription active dans un autre groupe de cet atelier');
         WHEN NO_DATA_FOUND THEN ROLLBACK TO sp_inscrire; RAISE_APPLICATION_ERROR(-20004,'Étudiant inexistant');
         WHEN OTHERS THEN ROLLBACK TO sp_inscrire; RAISE;
  END;

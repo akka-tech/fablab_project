@@ -98,6 +98,8 @@ function Catalog({ version, bookings, mutate, busy }) {
   const workshops = useRows('/ateliers', version);
   const [selected, setSelected] = useState(null);
   const groups = useRows(selected ? '/ateliers/' + selected.ID_ATELIER + '/groupes' : null, version);
+  const activeBooking = bookings.find(row => row.ID_ATELIER === selected?.ID_ATELIER &&
+    (row.STATUT === 'CONFIRMEE' || row.STATUT === 'ATTENTE'));
   if (selected) return <section>
     <button className="back" onClick={() => setSelected(null)}>← Tous les ateliers</button>
     <div className="section-head"><div><div className="eyebrow">CHOISIR UN GROUPE</div><h2>{selected.TITRE}</h2></div></div>
@@ -106,7 +108,8 @@ function Catalog({ version, bookings, mutate, busy }) {
       return <article className="group-card" key={group.ID_GROUPE}>
         <div className="group-head"><div><h3>{group.NOM_GROUPE}</h3><p>{dateLabel(group.JOUR)}</p></div><Badge status={group.STATUT} /></div>
         <SeatBar group={group} />
-        {existing ? <Badge status={existing.STATUT} /> :
+        {existing ? <Badge status={existing.STATUT} /> : activeBooking ?
+          <p>Vous avez une inscription active dans {activeBooking.NOM_GROUPE}. Pour changer de groupe, désistez-vous dans Mes inscriptions.</p> :
           <button className="primary" disabled={busy || group.STATUT === 'FERME'} onClick={() => mutate(async () => {
             const { status } = await api('/inscriptions', 'POST', { groupId: group.ID_GROUPE });
             return status === 'CONFIRMEE' ? 'Votre inscription est confirmée.' : 'Votre demande a été ajoutée à la liste d’attente.';
