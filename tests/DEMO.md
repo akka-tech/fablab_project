@@ -1,6 +1,6 @@
-# Démonstration FABLAB · 14 décembre 2026
+# Démonstration FABLAB
 
-Le jeu [TEST] est déjà chargé dans l’application 217655. Les 12 fiches sont fictives et ne créent aucun compte APEX. Utiliser un compte responsable pour choisir un étudiant. Les groupes de démonstration sont distincts des groupes d’origine.
+La commande `npm run db:local` installe le jeu [TEST] dans Oracle XE lors de la première installation. Le tableau décrit son état initial. Les identifiants de démonstration figurent dans le [README](../README.md).
 
 | Atelier | Groupe | Capacité | Confirmés | En attente | Annulés | État |
 |---|---|---:|---:|---:|---:|---|
@@ -13,20 +13,12 @@ Le jeu [TEST] est déjà chargé dans l’application 217655. Les 12 fiches sont
 
 ## Scénario à présenter
 
-1. Dans Ateliers, ouvrir [TEST] Architecture, groupe B. Inscrire Naji [TEST] Nora. Sa demande prend la dernière place.
-2. Inscrire Karimi [TEST] Adam dans ce même groupe. Il passe en attente au rang 1.
-3. Dans Accueil, Espace responsable, ouvrir Inscriptions, liste d’attente et désistements. Se désister pour Nora dans ce groupe. Vérifier qu’Adam est confirmé et que Nora reste visible comme annulée.
-4. Dans le groupe A, Amine attend devant Sara. Un désistement de Youssef doit promouvoir Amine et faire passer Sara au rang 1.
+1. Avec le compte de Nora (`fab217655.11@example.invalid`), ouvrir le groupe B de l’atelier [TEST] Architecture et objets connectes. S’inscrire pour prendre la dernière place.
+2. Se déconnecter puis se connecter avec le compte d’Adam (`fab217655.12@example.invalid`). S’inscrire au même groupe et vérifier le rang 1 en liste d’attente.
+3. Revenir au compte de Nora et annuler sa demande dans **Mes inscriptions**.
+4. Avec le compte responsable, consulter les inscriptions du groupe B. Vérifier qu’Adam est confirmé et que la demande de Nora est conservée avec le statut annulé.
 
-Ces actions modifient le jeu. Le groupe C permet de montrer le refus sans modifier les données.
-
-## Résultats vérifiés
-
-- SQL Workshop a exécuté le bloc de préparation et ses assertions sans erreur. Les essais supplémentaires ont été annulés par retour au point de sauvegarde. Les 14 demandes initiales et leurs 16 événements restent disponibles.
-- L’interface APEX a affiché les 14 statuts et les trois rangs attendus. Le groupe fermé a refusé Nora (ORA-20002). Le groupe A a refusé le doublon d’Imane (ORA-20003).
-- Sur Oracle XE local, les sessions 1227 et 12 ont demandé la dernière place du groupe B. La seconde a attendu 5 secondes avant de recevoir EN_ATTENTE. Après retrait de Nora, Adam a été promu et la promotion a été journalisée.
-
-## Réutilisation
+Ce scénario modifie les données. Pour tester la promotion sans modifier la base de l’application, lancer `python tests/demo_xe.py` depuis la racine du projet.
 
 Dans un autre schéma FABLAB déjà installé, exécuter FABLAB_demo_217655.sql une seule fois. Les dates sont calculées pour les deux samedis des semaines suivantes. Ne pas cumuler les jeux de démonstration si l’on souhaite retrouver uniquement les totaux de ce tableau.
 

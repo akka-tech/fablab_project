@@ -50,7 +50,7 @@ Le mot de passe partagé de ces comptes fictifs est `FablabDemo!2026`. Ils sont 
 
 ## Vérification
 
-Le test `python tests/demo_xe.py` utilise SQL*Plus et un schéma Oracle XE temporaire. Il vérifie les groupes automatiques et la concurrence sur la dernière place. Le test SQL `tests/smoke.sql` utilise une transaction annulée. Les scripts APEX historiques restent dans le dépôt.
+Le test `python tests/demo_xe.py` utilise SQL*Plus et un schéma Oracle XE temporaire. Il vérifie les groupes automatiques et la concurrence sur la dernière place. Le test SQL `tests/smoke.sql` utilise une transaction annulée.
 
 ## Mise à jour d’une installation existante
 
