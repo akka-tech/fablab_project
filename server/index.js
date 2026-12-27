@@ -1,17 +1,16 @@
+import { randomBytes } from 'node:crypto';
 import express from 'express';
 import session from 'express-session';
 import { rateLimit } from 'express-rate-limit';
-import oracledb from 'oracledb';
+import { auth, list, write, textOut } from './oracle.js';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
-import { hashPassword, verifyPassword } from './password.js';
+import { hashPassword } from './password.js';
 
-const { DB_USER, DB_PASSWORD, DB_CONNECT_STRING, SESSION_SECRET, PORT = 3000, HOST = '127.0.0.1' } = process.env;
-if (!DB_USER || !DB_PASSWORD || !DB_CONNECT_STRING || (SESSION_SECRET?.length ?? 0) < 32) {
-  throw new Error('Renseignez DB_USER, DB_PASSWORD, DB_CONNECT_STRING et SESSION_SECRET dans .env.');
+const { DB_CONNECT_STRING, SESSION_SECRET, PORT = 3000, HOST = '127.0.0.1' } = process.env;
+if (!DB_CONNECT_STRING || (SESSION_SECRET?.length ?? 0) < 32) {
+  throw new Error('Renseignez DB_CONNECT_STRING et SESSION_SECRET dans .env.');
 }
-const pool = await oracledb.createPool({ user: DB_USER, password: DB_PASSWORD, connectString: DB_CONNECT_STRING, poolMin: 1, poolMax: 5 });
-oracledb.outFormat = oracledb.OUT_FORMAT_OBJECT;
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '16kb' }));
@@ -33,163 +32,116 @@ function positive(value) {
   if (!Number.isSafeInteger(number) || number < 1) throw problem(400, 'Identifiant ou capacité invalide.');
   return number;
 }
-function clean(value, limit) {
-  if (typeof value !== 'string' || !value.trim() || value.trim().length > limit) throw problem(400, 'Vérifiez les champs du formulaire.');
-  return value.trim();
+function text(value) {
+  if (value != null && typeof value !== 'string') throw problem(400, 'Format texte attendu.');
+  return value ?? null;
 }
-function email(value) {
-  const address = clean(value, 254).toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw problem(400, 'Adresse e-mail invalide.');
-  return address;
+async function revokeSession(token) {
+  if (token) await auth('fermer_session', { token });
 }
-function role(expected) {
-  return (req, res, next) => {
-    if (!req.session.user) return next(problem(401, 'Connectez-vous pour continuer.'));
-    if (expected && req.session.user.role !== expected) return next(problem(403, 'Accès réservé au responsable.'));
-    next();
-  };
-}
-async function database(work, write = false) {
-  const connection = await pool.getConnection();
-  try {
-    const result = await work(connection);
-    if (write) await connection.commit();
-    return result;
-  } catch (error) {
-    if (write) await connection.rollback();
-    throw error;
-  } finally {
-    await connection.close();
-  }
-}
-const query = async (connection, sql, bindings = {}) => (await connection.execute(sql, bindings)).rows;
-const read = (sql, binds) => database(connection => query(connection, sql, binds));
-const write = (sql, binds) => database(connection => connection.execute(sql, binds), true);
 
-app.get('/api/session', (req, res) => res.json({ user: req.session.user ?? null }));
+app.get('/api/session', async (req, res) => {
+  const token = req.session.token;
+  const [user] = token ? await auth('session_web', { token }, true) : [];
+  res.json({ user: user ?? null });
+});
 app.post('/api/login', rateLimit({
   windowMs: 15 * 60 * 1000, limit: 25,
   handler: (_req, res) => res.status(429).json({ error: 'Trop de tentatives. Réessayez dans quelques minutes.' }),
 }), async (req, res) => {
-  const login = email(req.body?.email);
+  const login = text(req.body?.email);
   const password = req.body?.password;
   if (typeof password !== 'string' || password.length > 128) throw problem(400, 'Mot de passe invalide.');
-  const [account] = await read(`
-    select c.email, c.role, c.id_etudiant, c.mot_de_passe, e.prenom
-      from comptes c left join etudiants e on e.id_etudiant=c.id_etudiant
-     where c.email=:login`, { login });
-  if (!account || !verifyPassword(password, account.MOT_DE_PASSE)) throw problem(401, 'Identifiants incorrects.');
-  const user = { email: account.EMAIL, role: account.ROLE, studentId: account.ID_ETUDIANT, name: account.PRENOM ?? 'Responsable' };
+  const { salt } = await auth('sel_connexion', { login, salt: textOut });
+  const token = randomBytes(32).toString('hex');
+  const [user] = await auth('ouvrir_session', { token, login, hash: hashPassword(password, salt) }, true);
+  await revokeSession(req.session.token);
   await new Promise((done, fail) => req.session.regenerate(error => error ? fail(error) : done()));
+  req.session.token = token;
   req.session.user = user;
   res.json({ user });
 });
-app.post('/api/logout', (req, res, next) => req.session.destroy(error => {
-  if (error) return next(error);
+app.post('/api/logout', async (req, res) => {
+  await revokeSession(req.session.token);
+  await new Promise((done, fail) => req.session.destroy(error => error ? fail(error) : done()));
   res.clearCookie('fablab.sid').sendStatus(204);
-}));
-
-app.get('/api/ateliers', role(), async (_req, res) => res.json(await read(`
-  select id_atelier,titre from ateliers order by titre,id_atelier`)));
-app.get('/api/ateliers/:id/groupes', role(), async (req, res) => res.json(await read(`
-  select id_groupe,nom_groupe,to_char(date_atelier,'YYYY-MM-DD') jour,capacite,statut,places_disponibles
-  from v_groupes where id_atelier=:id order by nom_groupe`, { id: positive(req.params.id) })));
-
-const registrationList = `
-  select i.id_inscription,i.id_groupe,i.statut,a.id_atelier,a.titre,g.nom_groupe,e.prenom,e.nom,w.position,
-         to_char(g.date_atelier,'YYYY-MM-DD') jour,
-         to_char(i.date_demande,'DD/MM/YYYY HH24:MI') demande
-    from inscriptions i join groupes g on g.id_groupe=i.id_groupe
-    join ateliers a on a.id_atelier=g.id_atelier join etudiants e on e.id_etudiant=i.id_etudiant
-    left join v_attente w on w.id_inscription=i.id_inscription`;
-const order = ' order by a.titre,g.nom_groupe,w.position nulls last,i.date_demande,i.id_inscription';
-app.get('/api/inscriptions', role('ETUDIANT'), async (req, res) => {
-  res.json(await read(registrationList + ' where i.id_etudiant=:id' + order, { id: req.session.user.studentId }));
 });
-app.post('/api/inscriptions', role('ETUDIANT'), async (req, res) => {
-  const result = await write('begin pkg_fablab_inscriptions.inscrire_etudiant(:student,:groupId,:status); end;', {
-    student: req.session.user.studentId, groupId: positive(req.body?.groupId),
-    status: { dir: oracledb.BIND_OUT, type: oracledb.STRING, maxSize: 20 },
-  });
-  res.status(201).json({ status: result.outBinds.status });
+
+app.use('/api', (req, res, next) => {
+  if (!req.session.user?.role || !req.session.token) return next(problem(401, 'Connectez-vous pour continuer.'));
+  next();
 });
-app.post('/api/inscriptions/:id/annuler', role('ETUDIANT'), async (req, res) => {
-  await write('begin pkg_fablab_inscriptions.annuler_inscription(:id,:student); end;', {
-    id: positive(req.params.id), student: req.session.user.studentId,
+
+app.get('/api/ateliers', async (req, res) => {
+  res.json(await list(req, 'liste_ateliers'));
+});
+app.get('/api/ateliers/:id/groupes', async (req, res) => {
+  res.json(await list(req, 'groupes_atelier',
+    { id: positive(req.params.id) }));
+});
+app.get('/api/inscriptions', async (req, res) => {
+  res.json(await list(req, 'espace_etudiant.mes_inscriptions'));
+});
+app.post('/api/inscriptions', async (req, res) => {
+  const result = await write(req, 'espace_etudiant.inscrire', {
+    groupId: positive(req.body?.groupId),
+    status: textOut,
   });
+  res.status(201).json({ status: result.status });
+});
+app.post('/api/inscriptions/:id/annuler', async (req, res) => {
+  await write(req, 'espace_etudiant.annuler', { id: positive(req.params.id) });
   res.sendStatus(204);
 });
 
-app.use('/api/admin', role('RESPONSABLE'));
-app.get('/api/admin/inscriptions', async (_req, res) => res.json(await read(registrationList + order)));
-app.get('/api/admin/groupes', async (_req, res) => res.json(await read(`
-  select g.id_atelier,g.id_groupe,a.titre,g.nom_groupe,to_char(g.date_atelier,'YYYY-MM-DD') jour,g.capacite,g.statut,g.places_disponibles,
-     (select count(*) from inscriptions i where i.id_groupe=g.id_groupe and i.statut='ATTENTE') attente,
-     (select count(*) from inscriptions i where i.id_groupe=g.id_groupe) demandes
-    from v_groupes g join ateliers a on a.id_atelier=g.id_atelier order by a.titre,g.nom_groupe`)));
+app.get('/api/admin/inscriptions', async (req, res) => {
+  res.json(await list(req, 'espace_responsable.inscriptions_ateliers'));
+});
+app.get('/api/admin/groupes', async (req, res) => {
+  res.json(await list(req, 'espace_responsable.groupes_ateliers'));
+});
 app.post('/api/admin/ateliers', async (req, res) => {
-  await write('insert into ateliers(titre) values(:title)', { title: clean(req.body?.title, 200) });
+  await write(req, 'espace_responsable.ajouter_atelier',
+    { title: text(req.body?.title) });
   res.status(201).end();
 });
 app.patch('/api/admin/ateliers/:id', async (req, res) => {
-  const result = await write('update ateliers set titre=:title where id_atelier=:id', { title: clean(req.body?.title, 200), id: positive(req.params.id) });
-  if (!result.rowsAffected) throw problem(404, 'Atelier introuvable.');
+  await write(req, 'espace_responsable.modifier_atelier',
+    { id: positive(req.params.id), title: text(req.body?.title) });
   res.sendStatus(204);
 });
 app.delete('/api/admin/ateliers/:id', async (req, res) => {
-  const id = positive(req.params.id);
-  await database(async connection => {
-    const rows = await query(connection, 'select id_atelier from ateliers where id_atelier=:id for update', { id });
-    if (!rows.length) throw problem(404, 'Atelier introuvable.');
-    await connection.execute('delete from groupes where id_atelier=:id', { id });
-    await connection.execute('delete from ateliers where id_atelier=:id', { id });
-  }, true);
+  await write(req, 'espace_responsable.supprimer_atelier',
+    { id: positive(req.params.id) });
   res.sendStatus(204);
 });
 app.patch('/api/admin/groupes/:id', async (req, res) => {
-  const id = positive(req.params.id);
-  const capacity = positive(req.body?.capacity);
-  const { status, day } = req.body ?? {};
-  const date = new Date(day + 'T00:00:00Z');
-  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(+date)
-      || date.toISOString().slice(0, 10) !== day || date.getUTCDay() !== 6
-      || !['OUVERT', 'FERME'].includes(status) || capacity > 999999) throw problem(400, 'Choisissez un samedi, une capacité valide et un statut.');
-  await database(async connection => {
-    const [group] = await query(connection, 'select capacite from groupes where id_groupe=:id for update', { id });
-    if (!group) throw problem(404, 'Groupe introuvable.');
-    const [{ SEATS }] = await query(connection, "select count(*) seats from inscriptions where id_groupe=:id and statut='CONFIRMEE'", { id });
-    if (capacity < SEATS) throw problem(409, 'La capacité est inférieure au nombre de places déjà confirmées.');
-    await connection.execute("update groupes set date_atelier=to_date(:day,'YYYY-MM-DD'),capacite=:capacity,statut=:status where id_groupe=:id", { day, capacity, status, id });
-    if (capacity > group.CAPACITE) {
-      await connection.execute(`update inscriptions set statut='CONFIRMEE' where id_inscription in
-        (select id_inscription from v_attente where id_groupe=:id and position<=:vacant)`, { id, vacant: capacity - SEATS });
-    }
-  }, true);
+  const { day, capacity, status } = req.body ?? {};
+  const number = typeof capacity === 'string' ? Number(capacity) : capacity;
+  if (!Number.isFinite(number)) throw problem(400, 'Format numérique invalide.');
+  await write(req, 'espace_responsable.modifier_groupe', {
+    id: positive(req.params.id), day: text(day), capacity: number, status: text(status),
+  });
   res.sendStatus(204);
 });
-app.get('/api/admin/etudiants', async (_req, res) => res.json(await read('select id_etudiant,prenom,nom,email,filiere from etudiants order by nom,prenom')));
+app.get('/api/admin/etudiants', async (req, res) => {
+  res.json(await list(req, 'espace_responsable.liste_etudiants'));
+});
 app.post('/api/admin/etudiants', async (req, res) => {
   const { name, firstName, email: address, programme, password } = req.body ?? {};
-  const login = email(address);
+  const login = text(address);
   if (typeof password !== 'string' || password.length < 10 || password.length > 128) throw problem(400, 'Utilisez un mot de passe de 10 à 128 caractères.');
-  const hash = hashPassword(password);
-  await database(async connection => {
-    const row = await connection.execute(`insert into etudiants(nom,prenom,email,filiere)
-      values(:name,:firstName,:login,:programme) returning id_etudiant into :id`, {
-      name: clean(name, 80), firstName: clean(firstName, 80), login, programme: clean(programme, 100),
-      id: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
-    });
-    await connection.execute("insert into comptes(email,mot_de_passe,role,id_etudiant) values(:login,:hash,'ETUDIANT',:id)", { login, hash, id: row.outBinds.id[0] });
-  }, true);
+  await write(req, 'espace_responsable.ajouter_etudiant', {
+    name: text(name), firstName: text(firstName), login,
+    programme: text(programme), hash: hashPassword(password),
+  });
   res.status(201).end();
 });
-
 app.patch('/api/admin/etudiants/:id', async (req, res) => {
   const { name, firstName, programme } = req.body ?? {};
-  const result = await write('update etudiants set nom=:name, prenom=:firstName, filiere=:programme where id_etudiant=:id', {
-    name: clean(name, 80), firstName: clean(firstName, 80), programme: clean(programme, 100), id: positive(req.params.id),
+  await write(req, 'espace_responsable.modifier_etudiant', {
+    id: positive(req.params.id), name: text(name), firstName: text(firstName), programme: text(programme),
   });
-  if (!result.rowsAffected) throw problem(404, 'Étudiant introuvable.');
   res.sendStatus(204);
 });
 
@@ -200,6 +152,11 @@ if (existsSync(resolve('dist/index.html'))) {
 }
 const oracleErrors = {
   1: [409, 'Cette entrée existe déjà.'],
+  1031: [403, 'Accès refusé.'],
+  20013: [400, 'Champ vide ou trop long.'],
+  20014: [400, 'Adresse e-mail invalide.'],
+  20012: [401, 'Identifiants incorrects.'],
+  20011: [403, 'Accès refusé.'],
   2292: [409, 'Cet atelier a des inscriptions et ne peut pas être supprimé.'],
   20001: [404, 'Groupe introuvable.'],
   20002: [409, 'Les inscriptions pour ce groupe sont closes.'],
@@ -207,9 +164,15 @@ const oracleErrors = {
   20004: [404, 'Étudiant introuvable.'],
   20005: [409, 'Cette inscription est déjà annulée.'],
   20006: [404, 'Inscription introuvable.'],
+  20008: [400, 'Choisissez un samedi, une capacité valide et un statut.'],
+  20009: [409, 'La capacité est inférieure au nombre de places déjà confirmées.'],
+  20010: [404, 'Atelier introuvable.'],
   20007: [409, 'Vous avez déjà une inscription active pour cet atelier. Désistez-vous dans Mes inscriptions pour choisir un autre groupe.'],
 };
 app.use((error, _req, res, _next) => {
+  if (error.errorNum === 6550 && error.message.includes('PLS-00201')) {
+    return res.status(403).json({ error: 'Accès refusé.' });
+  }
   const known = oracleErrors[error.errorNum];
   const status = known?.[0] ?? error.status ?? 500;
   if (status >= 500) console.error(error);

@@ -38,7 +38,24 @@ begin
   begin annuler_inscription(first_id,e(2)); raise_application_error(-20993,'proprietaire');
   exception when others then if sqlcode<>-20006 then raise; end if; end;
   savepoint avant_retrait;
+  pkg_fablab_inscriptions.modifier_groupe(g,'2026-12-26',2,'OUVERT');
+  select count(*) into n from inscriptions where id_inscription=next_id and statut='CONFIRMEE';
+  check_ok(n=1 and places_disponibles(g)=0,'Promotion FIFO apres augmentation');
+  begin
+    pkg_fablab_inscriptions.modifier_groupe(g,'2026-12-26',1,'OUVERT');
+    raise_application_error(-20996,'Reduction sous les confirmations acceptee');
+  exception when others then if sqlcode<>-20009 then raise; end if; end;
+  begin
+    pkg_fablab_inscriptions.modifier_groupe(g,'2026-12-26',0,'OUVERT');
+    raise_application_error(-20997,'Capacite nulle acceptee');
+  exception when others then if sqlcode<>-20008 then raise; end if; end;
+  rollback to avant_retrait;
+  check_ok(position_attente(next_id)=1,'Rollback de la promotion apres augmentation');
   annuler_inscription(first_id,e(1));
+  begin inscrire_etudiant(e(1),g,s); raise_application_error(-20998,'Reinscription apres retrait');
+  exception when others then if sqlcode<>-20003 then raise; end if; end;
+  begin pkg_fablab_inscriptions.supprimer_atelier(a); raise_application_error(-20999,'Suppression avec historique');
+  exception when others then if sqlcode<>-2292 then raise; end if; end;
   select count(*) into n from historique_inscriptions where id_inscription=next_id and operation='PROMOTION';
   check_ok(n=1 and position_attente(next_id) is null and places_disponibles(g)=0,'promotion');
   select count(*) into n from v_attente where id_groupe=g and position=1;

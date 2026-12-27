@@ -4,7 +4,11 @@ import './style.css';
 
 const labels = { CONFIRMEE: 'Confirmée', ATTENTE: 'En attente', ANNULEE: 'Annulée', OUVERT: 'Ouvert', FERME: 'Fermé' };
 const dateLabel = day => new Intl.DateTimeFormat('fr-MA', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(day + 'T00:00:00Z'));
-const byStatus = row => labels[row.STATUT] ?? row.STATUT;
+const registrationLabels = {
+  CONFIRMEE: 'S’inscrire',
+  ATTENTE: 'Rejoindre la liste d’attente',
+  FERME: 'Inscriptions closes',
+};
 const workshopPageSize = 5;
 
 async function api(path, method = 'GET', data = {}) {
@@ -87,33 +91,29 @@ function Badge({ status }) {
 }
 
 function SeatBar({ group }) {
-  const used = group.CAPACITE - group.PLACES_DISPONIBLES;
   return <div className="seatbar">
     <span>{group.PLACES_DISPONIBLES} place{group.PLACES_DISPONIBLES !== 1 ? 's' : ''} libre{group.PLACES_DISPONIBLES !== 1 ? 's' : ''} sur {group.CAPACITE}</span>
-    <progress aria-label="Places occupées" value={used} max={group.CAPACITE} />
+    <progress aria-label="Places occupées" value={group.CONFIRMES} max={group.CAPACITE} />
   </div>;
 }
 
-function Catalog({ version, bookings, mutate, busy }) {
+function Catalog({ version, mutate, busy }) {
   const workshops = useRows('/ateliers', version);
   const [selected, setSelected] = useState(null);
   const groups = useRows(selected ? '/ateliers/' + selected.ID_ATELIER + '/groupes' : null, version);
-  const activeBooking = bookings.find(row => row.ID_ATELIER === selected?.ID_ATELIER &&
-    (row.STATUT === 'CONFIRMEE' || row.STATUT === 'ATTENTE'));
   if (selected) return <section>
     <button className="back" onClick={() => setSelected(null)}>← Tous les ateliers</button>
     <div className="section-head"><div><div className="eyebrow">CHOISIR UN GROUPE</div><h2>{selected.TITRE}</h2></div></div>
     <Loading result={groups} empty="Aucun groupe pour cet atelier.">{rows => <div className="groups">{rows.map(group => {
-      const existing = bookings.find(row => row.ID_GROUPE === group.ID_GROUPE);
       return <article className="group-card" key={group.ID_GROUPE}>
         <div className="group-head"><div><h3>{group.NOM_GROUPE}</h3><p>{dateLabel(group.JOUR)}</p></div><Badge status={group.STATUT} /></div>
         <SeatBar group={group} />
-        {existing ? <Badge status={existing.STATUT} /> : activeBooking ?
-          <p>Vous avez une inscription active dans {activeBooking.NOM_GROUPE}. Pour changer de groupe, désistez-vous dans Mes inscriptions.</p> :
-          <button className="primary" disabled={busy || group.STATUT === 'FERME'} onClick={() => mutate(async () => {
+        {group.INSCRIPTION ? <Badge status={group.INSCRIPTION} /> : group.GROUPE_ACTIF ?
+          <p>Vous avez une inscription active dans {group.GROUPE_ACTIF}. Pour changer de groupe, désistez-vous dans Mes inscriptions.</p> :
+          <button className="primary" disabled={busy || group.ACTION_GROUPE === 'FERME'} onClick={() => mutate(async () => {
             const { status } = await api('/inscriptions', 'POST', { groupId: group.ID_GROUPE });
             return status === 'CONFIRMEE' ? 'Votre inscription est confirmée.' : 'Votre demande a été ajoutée à la liste d’attente.';
-          })}>{group.STATUT === 'FERME' ? 'Inscriptions closes' : group.PLACES_DISPONIBLES ? 'S’inscrire' : 'Rejoindre la liste d’attente'}</button>}
+          })}>{registrationLabels[group.ACTION_GROUPE]}</button>}
       </article>;
     })}</div>}</Loading>
   </section>;
@@ -169,7 +169,7 @@ function Registrations({ result, admin = false, version, mutate, busy }) {
     <Loading result={{ ...result, rows }} empty="Aucune inscription correspondante.">{filtered => <div className="table-scroll registrations"><table><thead><tr>{admin && <th>Étudiant</th>}<th>Atelier / Groupe</th><th>Statut</th><th>Demande</th>{!admin && <th>Action</th>}</tr></thead><tbody>
       {filtered.map(row => <tr key={row.ID_INSCRIPTION}>{admin && <td data-label="Étudiant">{row.PRENOM} {row.NOM}</td>}<td data-label="Atelier / Groupe"><strong>{row.TITRE}</strong><small>{row.NOM_GROUPE} · {dateLabel(row.JOUR)}</small></td>
         <td data-label="Statut"><Badge status={row.STATUT} />{row.POSITION && <small>Rang {row.POSITION}</small>}</td><td data-label="Demande">{row.DEMANDE}</td>
-        {!admin && <td>{row.STATUT !== 'ANNULEE' && <button className="secondary" disabled={busy} onClick={() => {
+        {!admin && <td>{row.PEUT_ANNULER === 1 && <button className="secondary" disabled={busy} onClick={() => {
           if (window.confirm('Annuler cette inscription ?')) mutate(async () => {
             await api('/inscriptions/' + row.ID_INSCRIPTION + '/annuler', 'POST');
             return 'Votre inscription a été annulée.';
@@ -234,7 +234,7 @@ function Admin({ page, version, busy, mutate }) {
         await api('/admin/groupes/' + row.ID_GROUPE, 'PATCH', values); return 'Groupe mis à jour.';
       })}><div className="form-title"><strong>{row.TITRE}</strong><small>{row.NOM_GROUPE}</small></div>
         <label>Samedi<input name="day" type="date" defaultValue={row.JOUR} required /></label>
-        <label>Capacité<input name="capacity" type="number" min="1" max="999999" defaultValue={row.CAPACITE} required /></label>
+        <label>Capacité<input name="capacity" type="number" defaultValue={row.CAPACITE} required /></label>
         <label>Inscriptions<select name="status" defaultValue={row.STATUT}><option value="OUVERT">Ouvertes</option><option value="FERME">Closes</option></select></label>
         <button className="secondary" disabled={busy}>Enregistrer</button></form>)}</div>;
       if (page === 'etudiants') return <div className="admin-list">{rows.map(row => <form className="edit-line" key={row.ID_ETUDIANT} onSubmit={event => submitForm(event, mutate, async values => {
@@ -246,13 +246,12 @@ function Admin({ page, version, busy, mutate }) {
         <button className="secondary" disabled={busy}>Enregistrer</button></form>)}</div>;
       const stats = new Map();
       for (const row of rows) {
-        if (!stats.has(row.ID_ATELIER)) stats.set(row.ID_ATELIER, { name: row.TITRE, groups: [], requests: 0 });
+        if (!stats.has(row.ID_ATELIER)) stats.set(row.ID_ATELIER, { name: row.TITRE, groups: [], requests: row.DEMANDES_ATELIER });
         const workshop = stats.get(row.ID_ATELIER);
         workshop.groups.push(row);
-        workshop.requests += row.DEMANDES;
       }
       return <div className="dashboard">{[...stats.values()].sort((a, b) => b.requests - a.requests).map(workshop => <article className="panel" key={workshop.groups[0].ID_ATELIER}>
-        <h3>{workshop.name}</h3><p className="demand">{workshop.requests} demande{workshop.requests !== 1 ? 's' : ''}, annulations comprises</p>{workshop.groups.map(row => <div key={row.ID_GROUPE} className="stat-row"><strong>{row.NOM_GROUPE}</strong><Badge status={row.STATUT} /><SeatBar group={row} /><span>{Math.round(100 * (row.CAPACITE - row.PLACES_DISPONIBLES) / row.CAPACITE)} %</span><span>{row.ATTENTE} en attente</span></div>)}
+        <h3>{workshop.name}</h3><p className="demand">{workshop.requests} demande{workshop.requests !== 1 ? 's' : ''}, annulations comprises</p>{workshop.groups.map(row => <div key={row.ID_GROUPE} className="stat-row"><strong>{row.NOM_GROUPE}</strong><Badge status={row.STATUT} /><SeatBar group={row} /><span>{row.TAUX} %</span><span>{row.ATTENTE} en attente</span></div>)}
       </article>)}</div>;
     }}</Loading>
   </section>;
@@ -266,7 +265,7 @@ function Workspace({ user, signOut }) {
   const [version, refresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState({});
-  const bookings = useRows(manager ? null : '/inscriptions', version);
+  const bookings = useRows(page === 'mes-inscriptions' ? '/inscriptions' : null, version);
   async function mutate(action) {
     setBusy(true); setMessage({});
     try { setMessage({ text: await action() }); refresh(value => value + 1); }
@@ -290,7 +289,7 @@ function Workspace({ user, signOut }) {
       <main className="content">
         <Message {...message} />
         {manager ? <Admin key={page} page={page} version={version} busy={busy} mutate={mutate} />
-          : page === 'catalog' ? <Catalog version={version} bookings={bookings.rows} busy={busy} mutate={mutate} />
+          : page === 'catalog' ? <Catalog version={version} busy={busy} mutate={mutate} />
           : <Registrations result={bookings} mutate={mutate} busy={busy} />}
       </main>
     </div>
